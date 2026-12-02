@@ -183,35 +183,74 @@ string MobilePlatform::simulateFault(const string& faultCmd) {
     return sendCommandAndWait("SIM", faultCmd, "FAULT", PlatformStatus::INIT);
 }
 
-string MobilePlatform::sendCommandAndWait(const string& msgType,
-                                          const string& key,
-                                          const string& payload,
-                                          PlatformStatus expectedDoneStatus) {
-
+string MobilePlatform::sendCommandAndWait(
+    const string& msgType,
+    const string& key,
+    const string& payload,
+    PlatformStatus expectedDoneStatus)
+{
     if (serialFd < 0) return statusToString(PlatformStatus::CONNECTION_LOST);
 
-    {
-        lock_guard<mutex> lock(mtx);
-        state.status = PlatformStatus::WAITING_ACK;
+    const int MAX_RETRIES = 3;
+
+    for (int attempt = 1; attempt <= MAX_RETRIES; ++attempt) {
+        // 1. Отправляем команду
+        {
+            lock_guard<mutex> lock(mtx);
+            state.status = PlatformStatus::WAITING_ACK;
+        }
+
+        string frame = buildFrame(msgType, key, payload);
+        cout << "[RPi SEND] Попытка " << attempt << "/" << MAX_RETRIES
+            << " | " << frame << "\n";
+
+        string wirePacket = frame + "\n";
+        write(serialFd, wirePacket.c_str(), wirePacket.size());
+
+        // 2. Ждём ACK (RECEIVED) максимум 2 секунды
+        unique_lock<mutex> lock(mtx);
+        bool ackReceived = cv.wait_for(lock, chrono::seconds(2), [&]() {
+            return state.status == PlatformStatus::RECEIVED ||
+                state.status == PlatformStatus::OBSTACLE_DETECTED ||
+                state.status == PlatformStatus::WHEEL_STUCK ||
+                state.status == PlatformStatus::CONNECTION_LOST;
+            });
+
+        // Аварии прерывают сразу — не повторяем
+        if (state.status == PlatformStatus::OBSTACLE_DETECTED ||
+            state.status == PlatformStatus::WHEEL_STUCK ||
+            state.status == PlatformStatus::CONNECTION_LOST) {
+            return statusToString(state.status);
+        }
+
+        // 3. ACK не получен → «срамим» и повторяем
+        if (!ackReceived) {
+            cerr << "[ВНИМАНИЕ] Команда НЕ подтверждена Arduino (попытка "
+                << attempt << "/" << MAX_RETRIES << ")\n";
+            if (attempt < MAX_RETRIES) {
+                lock.unlock();
+                this_thread::sleep_for(chrono::milliseconds(500));
+                continue;
+            }
+            // Все попытки исчерпаны
+            state.status = PlatformStatus::COMMAND_NOT_CONFIRMED;
+            return statusToString(PlatformStatus::COMMAND_NOT_CONFIRMED);
+        }
+
+        // 4. ✅ ACK получен → ждём завершения выполнения (20 сек)
+        cout << "[RPi] ACK получен, жду выполнения...\n";
+        bool completed = cv.wait_for(lock, chrono::seconds(20), [&]() {
+            return state.status == expectedDoneStatus ||
+                state.status == PlatformStatus::OBSTACLE_DETECTED ||
+                state.status == PlatformStatus::WHEEL_STUCK ||
+                state.status == PlatformStatus::CONNECTION_LOST;
+            });
+
+        if (!completed) state.status = PlatformStatus::CONNECTION_LOST;
+        return statusToString(state.status);
     }
 
-    string frame = buildFrame(msgType, key, payload);
-    cout << "[RPi SEND] Кадр протокола: " << frame << "\n";
-
-    string wirePacket = frame + "\n";
-    write(serialFd, wirePacket.c_str(), wirePacket.size());
-
-    unique_lock<mutex> lock(mtx);
-    bool ok = cv.wait_for(lock, chrono::seconds(20), [&]() {
-        return state.status == expectedDoneStatus ||
-               state.status == PlatformStatus::OBSTACLE_DETECTED ||
-               state.status == PlatformStatus::WHEEL_STUCK ||
-               state.status == PlatformStatus::CONNECTION_LOST;
-    });
-
-    if (!ok) state.status = PlatformStatus::CONNECTION_LOST;
-   
-    return statusToString(state.status);
+    return statusToString(PlatformStatus::COMMAND_NOT_CONFIRMED);
 }
 
 void MobilePlatform::listenerLoop() {

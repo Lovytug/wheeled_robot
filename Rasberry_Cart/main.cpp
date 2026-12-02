@@ -45,10 +45,23 @@ void RunCyclogram(MobilePlatform& robot, int testMode) {
                 cout << "[PI] Перемещение выполнено" << endl;
                 continue;
             }
+
+            else if (response == "COMMAND_NOT_CONFIRMED") {
+                NotifyOperator("Команда не подтверждена! Откат на предыдущий шаг");
+                if (routePart > 0) {
+                    routePart -= 2; // -1 компенсация ++, -1 возврат
+                }
+                else {
+                    routePart = -1; // for сделает ++ → 0
+                }
+                continue;
+            }
+
             else if (response == "WHEEL_STUCK") {
                 NotifyOperator("Колесо отвалилось или робот застрял!");
                 return;
             }
+
             else if (response == "OBSTACLE_DETECTED") {
                 NotifyOperator("Обнаружено препятствие");
                 EnableRGBDCamera();
@@ -86,6 +99,12 @@ void RunCyclogram(MobilePlatform& robot, int testMode) {
                         cout << "\n[PI] Маршрут " << route + 1 << " пройден\n";
                         break;
                     }
+
+                    else if (approachRes == "COMMAND_NOT_CONFIRMED") {
+                        NotifyOperator("Подъезд к метке не подтверждён, повтор");
+                        continue; // IsObjectFound проверится снова
+                    }
+
                     else if (approachRes == "WHEEL_STUCK") {
                         NotifyOperator("Колесо отвалилось");
                         return;
@@ -93,6 +112,13 @@ void RunCyclogram(MobilePlatform& robot, int testMode) {
                 } else {
                     NotifyOperator("Объект не обнаружен");
                 }
+            }
+
+            else if (response == "COMMAND_NOT_CONFIRMED") {
+                NotifyOperator("Команда сканирования не подтверждена! Откат назад");
+                if (part > 0) part -= 2;
+                else part = -1;
+                continue;
             }
         }
     }
