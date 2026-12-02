@@ -6,28 +6,14 @@
 #include <condition_variable>
 #include <atomic>
 #include <cstdint>
+#include "utils.h"
 
-struct Point {
-    double x = 0.0;
-    double y = 0.0;
-    Point(double x_ = 0.0, double y_ = 0.0) : x(x_), y(y_) {}
-};
-
-// Протокол информационного взаимодействия:
-// MSG|<type>|<length>|<key>|<payload>|<tail_crc>|<tail_marker>
-struct ProtocolMessage {
-    std::string type;       // Тип сообщения: CMD, ACK, STATE, SIM, ERR
-    std::size_t length = 0; // Объем (длина поля message/payload в символах)
-    std::string key;        // Ключ: MOVE, SCAN_MOVE, FORWARD, ROTATE, RECEIVED, VECTOR и т.д.
-    std::string message;    // Само сообщение (полезная нагрузка)
-    std::string tail;       // Хвост пакета: "<HEX_CRC>|END"
-};
 
 class MobilePlatform {
 public:
     // Вектор состояния мобильной платформы
     struct StateVector {
-        std::string status = "INIT"; // INIT, RECEIVED, IDLE, MOVING, MOVE_COMPLETED, SCAN_READY, OBSTACLE_DETECTED, WHEEL_STUCK
+        PlatformStatus status = PlatformStatus::INIT; // INIT, RECEIVED, IDLE, MOVING, MOVE_COMPLETED, SCAN_READY, OBSTACLE_DETECTED, WHEEL_STUCK
         double x = 0.0;
         double y = 0.0;
         double theta = 0.0;
@@ -85,7 +71,7 @@ private:
     std::string sendCommandAndWait(const std::string& msgType,
                                    const std::string& key,
                                    const std::string& payload,
-                                   const std::string& expectedDoneStatus);
+                                   PlatformStatus expectedDoneStatus);
     void listenerLoop();
     void parseAndAnalyzeData(const std::string& line);
     bool setupSerial();

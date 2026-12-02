@@ -21,9 +21,7 @@ using namespace std;
 
 uint8_t MobilePlatform::calcChecksum(const string& data) {
     uint8_t crc = 0;
-    for (unsigned char c : data) {
-        crc ^= c;
-    }
+    for (unsigned char c : data) crc ^= c;
     return crc;
 }
 
@@ -43,9 +41,7 @@ string MobilePlatform::buildFrame(const string& type, const string& key, const s
 
 bool MobilePlatform::parseFrame(const string& rawLine, ProtocolMessage& outMsg) {
     // Ожидаемый формат: MSG|<type>|<length>|<key>|<message>|<crcHex>|END
-    if (rawLine.rfind("MSG|", 0) != 0) {
-        return false;
-    }
+    if (rawLine.rfind("MSG|", 0) != 0) return false;
 
     vector<size_t> pipePos;
     size_t pos = 0;
@@ -55,9 +51,7 @@ bool MobilePlatform::parseFrame(const string& rawLine, ProtocolMessage& outMsg) 
     }
 
     // Должно быть ровно 6 разделителей '|'
-    if (pipePos.size() != 6) {
-        return false;
-    }
+    if (pipePos.size() != 6) return false;
 
     string typeStr = rawLine.substr(pipePos[0] + 1, pipePos[1] - pipePos[0] - 1);
     string lenStr  = rawLine.substr(pipePos[1] + 1, pipePos[2] - pipePos[1] - 1);
@@ -66,16 +60,10 @@ bool MobilePlatform::parseFrame(const string& rawLine, ProtocolMessage& outMsg) 
     string crcStr  = rawLine.substr(pipePos[4] + 1, pipePos[5] - pipePos[4] - 1);
     string endStr  = rawLine.substr(pipePos[5] + 1);
 
-    if (endStr != "END") {
-        return false;
-    }
+    if (endStr != "END") return false;
 
     size_t declaredLen = 0;
-    try {
-        declaredLen = stoull(lenStr);
-    } catch (...) {
-        return false;
-    }
+    try { declaredLen = stoull(lenStr);} catch (...) {return false; }
 
     if (declaredLen != msgStr.size()) {
         cerr << "[ПРОТОКОЛ] Несовпадение объема сообщения: заявлено " << declaredLen
@@ -109,7 +97,7 @@ MobilePlatform::MobilePlatform(const string& port, int baud)
 
     if (!setupSerial()) {
         cerr << "Не удалось открыть порт Arduino: " << portName << "\n";
-        state.status = "CONNECTION_LOST";
+        state.status = PlatformStatus::CONNECTION_LOST;
         return;
     }
     cout << "Ожидание Arduino\n";
@@ -125,12 +113,8 @@ MobilePlatform::MobilePlatform(const string& port, int baud)
 MobilePlatform::~MobilePlatform() {
     running = false;
     cv.notify_all();
-    if (listenerThread.joinable()) {
-        listenerThread.join();
-    }
-    if (serialFd >= 0) {
-        close(serialFd);
-    }
+    if (listenerThread.joinable()) listenerThread.join();
+    if (serialFd >= 0) close(serialFd);
 }
 
 bool MobilePlatform::isConnected() const {
@@ -145,20 +129,21 @@ MobilePlatform::StateVector MobilePlatform::getState() {
 string MobilePlatform::moveForward(double distanceMm) {
     ostringstream payload;
     payload << distanceMm;
-    return sendCommandAndWait("CMD", "FORWARD", payload.str(), "MOVE_COMPLETED");
+    return sendCommandAndWait("CMD", "FORWARD", payload.str(), PlatformStatus::MOVE_COMPLETED);
 }
 
 string MobilePlatform::rotate(double deltaThetaDeg) {
     ostringstream payload;
     payload << deltaThetaDeg;
-    return sendCommandAndWait("CMD", "ROTATE", payload.str(), "MOVE_COMPLETED");
+    return sendCommandAndWait("CMD", "ROTATE", payload.str(), PlatformStatus::MOVE_COMPLETED);
 }
 
 string MobilePlatform::movePolar(double deltaThetaDeg, double distanceMm) {
     ostringstream payload;
     payload << deltaThetaDeg << ";" << distanceMm;
-    return sendCommandAndWait("CMD", "MOVE", payload.str(), "MOVE_COMPLETED");
+    return sendCommandAndWait("CMD", "MOVE", payload.str(), PlatformStatus::MOVE_COMPLETED);
 }
+
 
 string MobilePlatform::moveToPoint(const Point& target) {
     StateVector cur = getState();
@@ -190,41 +175,43 @@ string MobilePlatform::moveToScanPoint(const Point& target, double nx, double ny
 
     ostringstream payload;
     payload << dTheta << ";" << d << ";" << nx << ";" << ny;
-    return sendCommandAndWait("CMD", "SCAN_MOVE", payload.str(), "SCAN_READY");
+    return sendCommandAndWait("CMD", "SCAN_MOVE", payload.str(), PlatformStatus::SCAN_READY);
 }
 
 string MobilePlatform::simulateFault(const string& faultCmd) {
-    return sendCommandAndWait("SIM", faultCmd, "FAULT", "NEVER");
+    // "NEVER" — статус, который никогда не придёт; команда вернёт таймаут
+    return sendCommandAndWait("SIM", faultCmd, "FAULT", PlatformStatus::INIT);
 }
 
 string MobilePlatform::sendCommandAndWait(const string& msgType,
                                           const string& key,
                                           const string& payload,
-                                          const string& expectedDoneStatus) {
-    if (serialFd < 0) return "CONNECTION_LOST";
+                                          PlatformStatus expectedDoneStatus) {
+
+    if (serialFd < 0) return statusToString(PlatformStatus::CONNECTION_LOST);
 
     {
         lock_guard<mutex> lock(mtx);
-        state.status = "WAITING_ACK";
+        state.status = PlatformStatus::WAITING_ACK;
     }
 
     string frame = buildFrame(msgType, key, payload);
     cout << "[RPi SEND] Кадр протокола: " << frame << "\n";
+
     string wirePacket = frame + "\n";
     write(serialFd, wirePacket.c_str(), wirePacket.size());
 
     unique_lock<mutex> lock(mtx);
     bool ok = cv.wait_for(lock, chrono::seconds(20), [&]() {
         return state.status == expectedDoneStatus ||
-               state.status == "OBSTACLE_DETECTED" ||
-               state.status == "WHEEL_STUCK" ||
-               state.status == "CONNECTION_LOST";
+               state.status == PlatformStatus::OBSTACLE_DETECTED ||
+               state.status == PlatformStatus::WHEEL_STUCK ||
+               state.status == PlatformStatus::CONNECTION_LOST;
     });
 
-    if (!ok) {
-        state.status = "CONNECTION_LOST";
-    }
-    return state.status;
+    if (!ok) state.status = PlatformStatus::CONNECTION_LOST;
+   
+    return statusToString(state.status);
 }
 
 void MobilePlatform::listenerLoop() {
@@ -233,16 +220,16 @@ void MobilePlatform::listenerLoop() {
 
     while (running) {
         ssize_t n = read(serialFd, chunk, sizeof(chunk));
+
         if (n > 0) {
             buffer.append(chunk, static_cast<size_t>(n));
             size_t pos;
+
             while ((pos = buffer.find('\n')) != string::npos) {
                 string line = buffer.substr(0, pos);
                 buffer.erase(0, pos + 1);
                 if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (!line.empty()) {
-                    parseAndAnalyzeData(line);
-                }
+                if (!line.empty()) parseAndAnalyzeData(line);
             }
         }
     }
@@ -250,14 +237,12 @@ void MobilePlatform::listenerLoop() {
 
 void MobilePlatform::parseAndAnalyzeData(const string& line) {
     ProtocolMessage msg;
-    if (!parseFrame(line, msg)) {
-        return;
-    }
+    if (!parseFrame(line, msg)) return;
 
     lock_guard<mutex> lock(mtx);
 
     if (msg.type == "ACK" && msg.key == "RECEIVED") {
-        state.status = "RECEIVED";
+        state.status = PlatformStatus::RECEIVED;
         cout << "[RPi LISTEN] [type=" << msg.type << " | len=" << msg.length
              << " | key=" << msg.key << " | msg=" << msg.message
              << " | tail=" << msg.tail << "] -> «Получил, еду!»\n";
@@ -272,9 +257,9 @@ void MobilePlatform::parseAndAnalyzeData(const string& line) {
 
     if (msg.type == "STATE") {
         stringstream ss(msg.message);
-        string newStatus, sx, sy, sth, srot, sstr;
+        string newStatusStr, sx, sy, sth, srot, sstr;
 
-        if (getline(ss, newStatus, ';') &&
+        if (getline(ss, newStatusStr, ';') &&
             getline(ss, sx, ';') &&
             getline(ss, sy, ';') &&
             getline(ss, sth, ';') &&
@@ -291,28 +276,37 @@ void MobilePlatform::parseAndAnalyzeData(const string& line) {
                 return;
             }
 
-            if (newStatus == "MOVING") {
-                state.status = "MOVING";
+
+            PlatformStatus newStatus = stringToStatus(newStatusStr);
+
+            if (newStatus == PlatformStatus::MOVING) {
+                state.status = PlatformStatus::MOVING;
                 cout << "  [RPi LISTEN] [len=" << msg.length << " | tail=" << msg.tail
                      << "] «Еду!!» | X=" << state.x << " Y=" << state.y
                      << " Курс=" << state.theta << " град (Тики: "
                      << state.rotTicks << "/" << state.strTicks << ")\n";
             }
-            else if (newStatus == "MOVE_COMPLETED" || newStatus == "SCAN_READY") {
+
+            else if (newStatus == PlatformStatus::MOVE_COMPLETED ||
+                     newStatus == PlatformStatus::SCAN_READY) {
                 state.status = newStatus;
                 cout << "[RPi LISTEN] [type=" << msg.type << " | len=" << msg.length
                      << " | key=" << msg.key << " | tail=" << msg.tail
-                     << "] «Выполнил, доехал!!» Статус: " << newStatus << "\n";
+                     << "] «Выполнил, доехал!!» Статус: " << newStatusStr << "\n";
                 cv.notify_all();
             }
-            else if (newStatus == "OBSTACLE_DETECTED" || newStatus == "WHEEL_STUCK") {
+
+            else if (newStatus == PlatformStatus::OBSTACLE_DETECTED ||
+                     newStatus == PlatformStatus::WHEEL_STUCK) {
                 state.status = newStatus;
-                cout << "[RPi LISTEN] Аварийный статус от Arduino: " << newStatus
+                cout << "[RPi LISTEN] Аварийный статус от Arduino: " << newStatusStr
                      << " [tail=" << msg.tail << "]\n";
                 cv.notify_all();
             }
-            else if (newStatus == "IDLE" && state.status == "INIT") {
-                state.status = "IDLE";
+
+            else if (newStatus == PlatformStatus::IDLE && 
+                     state.status == PlatformStatus::INIT) {
+                state.status = PlatformStatus::IDLE;
             }
         }
     }
